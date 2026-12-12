@@ -8,6 +8,10 @@
 		<array>
 			<string>com.apple.springboard</string>
 		</array>
+		<key>CoreFoundationVersion</key>
+		<array>
+			<real>1665.15</real>
+		</array>
 	</dict>
 </dict>
 </plist>

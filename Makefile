@@ -1,7 +1,8 @@
 ifeq ($(THEOS_PACKAGE_SCHEME),rootless)
 TARGET = iphone:clang:latest:15.0
 else
-TARGET = iphone:clang:14.5:13.0
+TARGET = iphone:clang:14.5:7.0
+ARCHS = arm64 arm64e
 export PREFIX = $(THEOS)/toolchain/Xcode11.xctoolchain/usr/bin/
 endif
 INSTALL_TARGET_PROCESSES = SpringBoard mediaserverd cameracaptured

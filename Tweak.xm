@@ -25,6 +25,11 @@
     Similarly, the 2nd and the 4th chunks specify the brightness level of the amber LEDs (0x00 as min and 0xFF as max).
     Easy enough, having only amber light requires us to set the integer level to be 0x00hh00hh.
     By default, H6ISP and H9ISP cameras ensure that the brightness format is in 0xhh00hh00, locking down any non-jailbroken attempts.
+
+    Stock Camera leaves HighCurrentTorchEnabled off, so SetTorchLevel calls EnableTorch with one
+    brightness and never reaches SetIndividualTorchLEDLevels. With an amber mode selected, that
+    EnableTorch call is sent through the same override, using the white-only packing the
+    high-current branch would have built (0xhh00hh00).
 **/
 
 typedef struct HXISPCaptureStream *HXISPCaptureStreamRef;
@@ -38,10 +43,8 @@ int (*SetTorchColorWithGroup)(CFMutableDictionaryRef, HXISPCaptureStreamRef, HXI
 int (*SetTorchColorMode)(void *, unsigned int, unsigned short, unsigned short) = NULL;
 SInt32 (*GetCFPreferenceNumber)(CFStringRef const, CFStringRef const, SInt32) = NULL;
 
-int (*SetIndividualTorchLEDLevels16)(void *, unsigned int, unsigned int) = NULL;
-int (*SetIndividualTorchLEDLevels13)(void *, unsigned int, unsigned int) = NULL;
-int (*SetIndividualTorchLEDLevels10)(void *, unsigned int, unsigned int) = NULL;
-int (*SetIndividualTorchLEDLevels9)(void *, unsigned int, unsigned int) = NULL;
+int (*SetIndividualTorchLEDLevels)(void *, unsigned int, unsigned int) = NULL;
+int (*EnableTorch)(void *, unsigned int, unsigned short) = NULL;
 
 static SInt32 amberMode() {
     return GetCFPreferenceNumber(amberModeKey, kDomain, PSAmberModeDefault);
@@ -52,6 +55,12 @@ static unsigned int adjustedIndividualTorchLEDLevels(unsigned int levels) {
     // amber only: 0xhh00hh00 -> 0x00hh00hh
     PSAmberMode mode = (PSAmberMode)amberMode();
     return levels && mode ? (mode == PSAmberModeBoth ? (levels | (levels >> 8)) : (levels >> 8)) : levels;
+}
+
+// CoolLED0 in bits 31-24 and CoolLED1 in bits 15-8, same as SetTorchLevel's high-current branch.
+static unsigned int whitePackedTorchLevel(unsigned int level) {
+    unsigned int half = (level >> 1) & 0xFF;
+    return half ? (half << 24) | (half << 8) : 0;
 }
 
 static void SetTorchLevelHook(int result, CFNumberRef level, HXISPCaptureStreamRef stream, HXISPCaptureGroupRef group, HXISPCaptureDeviceRef device) {
@@ -99,34 +108,20 @@ static void SetTorchLevelHook(int result, CFNumberRef level, HXISPCaptureStreamR
 
 %end
 
-%group Quad16
+%group Quad
 
-%hookf(int, SetIndividualTorchLEDLevels16, void *arg0, unsigned int arg1, unsigned int levels) {
+%hookf(int, SetIndividualTorchLEDLevels, void *arg0, unsigned int arg1, unsigned int levels) {
     return %orig(arg0, arg1, adjustedIndividualTorchLEDLevels(levels));
 }
 
 %end
 
-%group Quad13
+%group QuadTorch
 
-%hookf(int, SetIndividualTorchLEDLevels13, void *arg0, unsigned int arg1, unsigned int levels) {
-    return %orig(arg0, arg1, adjustedIndividualTorchLEDLevels(levels));
-}
-
-%end
-
-%group Quad10
-
-%hookf(int, SetIndividualTorchLEDLevels10, void *arg0, unsigned int arg1, unsigned int levels) {
-    return %orig(arg0, arg1, adjustedIndividualTorchLEDLevels(levels));
-}
-
-%end
-
-%group Quad9
-
-%hookf(int, SetIndividualTorchLEDLevels9, void *arg0, unsigned int arg1, unsigned int levels) {
-    return %orig(arg0, arg1, adjustedIndividualTorchLEDLevels(levels));
+%hookf(int, EnableTorch, void *device, unsigned int arg1, unsigned short level) {
+    if (amberMode() && level)
+        return SetIndividualTorchLEDLevels(device, arg1, whitePackedTorchLevel(level));
+    return %orig;
 }
 
 %end
@@ -151,12 +146,13 @@ static void bindPreference(MSImageRef image, int ver) {
     }
 }
 
-static void *findIndividualTorchLEDLevels(MSImageRef image, int ver) {
+static void *findISPDeviceSymbol(MSImageRef image, int ver, const char *method, const char *args) {
     if (!image || ver == 6) return NULL;
+    char symbol[96];
     if (ver == 9)
-        return MSFindSymbol(image, "__ZN5H9ISP11H9ISPDevice27SetIndividualTorchLEDLevelsEjj");
-    char symbol[64];
-    snprintf(symbol, sizeof(symbol), "__ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj", ver, ver);
+        snprintf(symbol, sizeof(symbol), "__ZN5H9ISP11H9ISPDevice%s%s", method, args);
+    else
+        snprintf(symbol, sizeof(symbol), "__ZN6H%dISP12H%dISPDevice%s%s", ver, ver, method, args);
     return MSFindSymbol(image, symbol);
 }
 
@@ -169,25 +165,18 @@ static void *findIndividualTorchLEDLevels(MSImageRef image, int ver) {
         int ver = hvers[i];
         MSImageRef image = openISP(ver);
         if (!image) continue;
-        void *quad = findIndividualTorchLEDLevels(image, ver);
+        void *quad = findISPDeviceSymbol(image, ver, "27SetIndividualTorchLEDLevels", "Ejj");
         if (quad) {
             bindPreference(image, ver);
-            if (ver == 16) {
-                SetIndividualTorchLEDLevels16 = (int (*)(void *, unsigned int, unsigned int))quad;
-                %init(Quad16);
-            } else if (ver == 13) {
-                SetIndividualTorchLEDLevels13 = (int (*)(void *, unsigned int, unsigned int))quad;
-                %init(Quad13);
-            } else if (ver == 10) {
-                SetIndividualTorchLEDLevels10 = (int (*)(void *, unsigned int, unsigned int))quad;
-                %init(Quad10);
-            } else if (ver == 9) {
-                SetIndividualTorchLEDLevels9 = (int (*)(void *, unsigned int, unsigned int))quad;
-                %init(Quad9);
-            }
+            SetIndividualTorchLEDLevels = (int (*)(void *, unsigned int, unsigned int))quad;
+            EnableTorch = (int (*)(void *, unsigned int, unsigned short))findISPDeviceSymbol(image, ver, "11EnableTorch", "Ejt");
+            %init(Quad);
+            if (EnableTorch)
+                %init(QuadTorch);
             hookedQuad = YES;
             HBLogDebug(@"Hooked SetIndividualTorchLEDLevels in H%dISP", ver);
-            continue;
+            HBLogDebug(@"EnableTorch found: %d", EnableTorch != NULL);
+            break;
         }
         if (!dualRef) {
             dualVer = ver;
