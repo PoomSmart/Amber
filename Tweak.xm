@@ -6,8 +6,8 @@
 
 // Tweak
 // 0 - white only (default)
-// 1 - both
-// 2 - amber only
+// 1 - amber only
+// 2 - both
 
 /**
     This tweak can tell the camera to use only the amber LED for torch.
@@ -64,20 +64,17 @@ static unsigned int whitePackedTorchLevel(unsigned int level) {
 }
 
 static void SetTorchLevelHook(int result, CFNumberRef level, HXISPCaptureStreamRef stream, HXISPCaptureGroupRef group, HXISPCaptureDeviceRef device) {
-    if (!result && level && amberMode()) {
-        // If torch level setting is successful, we can override the torch color
-        CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 0, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        int val = 100; // from 0 (coolest) to 100 (warmest)
-        CFNumberRef threshold = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &val);
-        CFDictionaryAddValue(dict, CFSTR("WarmLEDPercentile"), threshold);
-        // Now tell the camera the "fake" scene condition
-        if (SetTorchColorWithGroup)
-            SetTorchColorWithGroup(dict, stream, group, device);
-        else
-            SetTorchColor(dict, stream, device);
-        CFRelease(threshold);
-        CFRelease(dict);
-    }
+    if (result || !level || !amberMode()) return;
+    int percentile = 100;
+    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 0, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFNumberRef threshold = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &percentile);
+    CFDictionaryAddValue(dict, CFSTR("WarmLEDPercentile"), threshold);
+    if (SetTorchColorWithGroup)
+        SetTorchColorWithGroup(dict, stream, group, device);
+    else
+        SetTorchColor(dict, stream, device);
+    CFRelease(threshold);
+    CFRelease(dict);
 }
 
 %group SetTorchLevelHook
