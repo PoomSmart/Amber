@@ -19,7 +19,32 @@
 @interface CCUIFlashlightBackgroundViewController : CCUISliderModuleBackgroundViewController
 @property (nonatomic, assign) NSUInteger amberTorchLevel;
 - (void)_updateGlyphForFlashlightLevel:(NSUInteger)level;
+- (void)tapFlashlightGlyphView:(id)sender;
 @end
+
+@interface CCUIContentModuleContainerViewController : UIViewController
+@property (nonatomic, getter=isExpanded) BOOL expanded;
+@property (nonatomic, retain) UIViewController *backgroundViewController;
+@end
+
+@interface CCUIModuleInstanceManager : NSObject
+@end
+
+static NSUInteger amberControllerLevel(void) {
+    return ((SBUIFlashlightController *)[%c(SBUIFlashlightController) sharedInstance]).level;
+}
+
+static BOOL amberPointInHeader(CGPoint point, UIView *root, UIView *imageView, UIView *titleLabel) {
+    if ([imageView isKindOfClass:[UIView class]] && imageView.window) {
+        CGRect rect = CGRectInset([imageView convertRect:imageView.bounds toView:root], -12, -12);
+        if (CGRectContainsPoint(rect, point)) return YES;
+    }
+    if ([titleLabel isKindOfClass:[UIView class]] && titleLabel.window) {
+        CGRect rect = CGRectInset([titleLabel convertRect:titleLabel.bounds toView:root], -12, -12);
+        if (CGRectContainsPoint(rect, point)) return YES;
+    }
+    return point.y >= 0 && point.y <= 72 && point.x >= 0 && point.x <= CGRectGetWidth(root.bounds);
+}
 
 %group SpringBoard_Flashlight
 
@@ -36,24 +61,18 @@ static NSString *getModeLabel(PSAmberMode mode) {
 
 static NSString *const amberTapName = @"AmberMode";
 
-static NSUInteger amberControllerLevel(void) {
-    return ((SBUIFlashlightController *)[%c(SBUIFlashlightController) sharedInstance]).level;
-}
-
-static BOOL amberTouchHitsView(UITouch *touch, UIView *view, UIView *root) {
-    if (![view isKindOfClass:[UIView class]] || !view.window) return NO;
-    CGRect rect = CGRectInset([view convertRect:view.bounds toView:root], -12, -12);
-    return CGRectContainsPoint(rect, [touch locationInView:root]);
-}
-
 %hook CCUIFlashlightBackgroundViewController
 
 %property (nonatomic, assign) NSUInteger amberTorchLevel;
 
 %new(v@:@)
 - (void)tapFlashlightGlyphView:(id)sender {
+    static CFAbsoluteTime lastTap = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - lastTap < 0.25) return;
     NSUInteger level = self.amberTorchLevel ?: amberControllerLevel();
     if (!level) return;
+    lastTap = now;
     PSAmberMode amberMode = (CFPreferencesGetAppIntegerValue(amberModeKey, kDomain, NULL) + 1) % PSAmberModeCount;
     CFNumberRef numberRef = CFNumberCreate(NULL, kCFNumberSInt32Type, &amberMode);
     CFPreferencesSetAppValue(amberModeKey, numberRef, kDomain);
@@ -68,10 +87,17 @@ static BOOL amberTouchHitsView(UITouch *touch, UIView *view, UIView *root) {
     if (!self.amberTorchLevel && !amberControllerLevel()) return NO;
     UIView *imageView = [self valueForKey:@"_headerImageView"];
     UIView *titleLabel = [self valueForKey:@"_headerTitleLabel"];
-    if (amberTouchHitsView(touch, imageView, self.view) || amberTouchHitsView(touch, titleLabel, self.view))
-        return YES;
-    if (imageView || titleLabel) return NO;
-    return [touch locationInView:self.view].y <= 72;
+    return amberPointInHeader([touch locationInView:self.view], self.view, imageView, titleLabel);
+}
+
+%new(B@:@@)
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    return [gesture.name isEqualToString:amberTapName];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    [self _updateGlyphForFlashlightLevel:self.amberTorchLevel ?: amberControllerLevel()];
 }
 
 - (void)_updateGlyphForFlashlightLevel:(NSUInteger)level {
@@ -111,11 +137,57 @@ static BOOL amberTouchHitsView(UITouch *touch, UIView *view, UIView *root) {
 
 %end
 
+static BOOL amberFlashlightHooksReady = NO;
+
+static void amberInitFlashlightHooks(void) {
+    if (amberFlashlightHooksReady || !%c(CCUIFlashlightBackgroundViewController)) return;
+    amberFlashlightHooksReady = YES;
+    %init(SpringBoard_Flashlight);
+}
+
 %hook CCUIModuleCollectionViewController
 
 - (void)_populateModuleViewControllers {
     %orig;
-    %init(SpringBoard_Flashlight);
+    amberInitFlashlightHooks();
+}
+
+%end
+
+%hook CCUIModuleInstanceManager
+
+- (id)_instantiateModuleWithMetadata:(id)metadata {
+    id result = %orig;
+    amberInitFlashlightHooks();
+    return result;
+}
+
+- (id)_instantiateModuleWithMetadata:(id)metadata uniqueIdentifier:(id)identifier {
+    id result = %orig;
+    amberInitFlashlightHooks();
+    return result;
+}
+
+%end
+
+%hook CCUIContentModuleContainerViewController
+
+- (void)_handleTapGestureRecognizer:(UITapGestureRecognizer *)gesture {
+    CCUIFlashlightBackgroundViewController *background = (CCUIFlashlightBackgroundViewController *)self.backgroundViewController;
+    UIView *root = background.view;
+    if (self.expanded && root && [background isKindOfClass:%c(CCUIFlashlightBackgroundViewController)]) {
+        if ([background respondsToSelector:@selector(tapFlashlightGlyphView:)]) {
+            CGPoint point = [gesture locationInView:root];
+            UIView *imageView = [background valueForKey:@"_headerImageView"];
+            UIView *titleLabel = [background valueForKey:@"_headerTitleLabel"];
+            NSUInteger level = background.amberTorchLevel ?: amberControllerLevel();
+            if (level && amberPointInHeader(point, root, imageView, titleLabel)) {
+                [background tapFlashlightGlyphView:gesture];
+                return;
+            }
+        }
+    }
+    %orig;
 }
 
 %end
